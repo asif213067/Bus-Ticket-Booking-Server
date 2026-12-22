@@ -4,6 +4,8 @@ import { env } from "./config/env.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 import companyRouter from "./routes/company.route.js";
 import healthRouter from "./routes/health.route.js";
+import locationRouter from "./routes/location.route.js";
+import routeRouter from "./routes/route.route.js";
 import userRouter from "./routes/user.route.js";
 
 const app = express();
@@ -26,6 +28,8 @@ app.get("/", (_req, res) => {
 app.use("/health", healthRouter);
 app.use("/api/users", userRouter);
 app.use("/api/companies", companyRouter);
+app.use("/api/locations", locationRouter);
+app.use("/api/routes", routeRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
