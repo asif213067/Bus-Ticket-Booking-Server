@@ -13,6 +13,7 @@ import {
   type TripStatus,
 } from "../models/trip.model.js";
 import { createHttpError } from "../utils/httpError.js";
+import { releaseExpiredReservations } from "./booking.service.js";
 
 export interface TripPointInput {
   location: string;
@@ -272,6 +273,7 @@ export async function createTrip(actor: AuthenticatedUser, input: CreateTripInpu
 }
 
 export async function searchTrips(query: SearchTripsQuery) {
+  await releaseExpiredReservations();
   const filter: Record<string, unknown> = {
     status: { $in: ["scheduled", "boarding"] },
   };
@@ -362,6 +364,8 @@ export async function getTripById(tripId: string) {
   if (!mongoose.isValidObjectId(tripId)) {
     throw createHttpError(400, "Invalid trip ID.");
   }
+
+  await releaseExpiredReservations(tripId);
 
   const trip = await Trip.findById(tripId)
     .populate("company", "name slug logo isVerified reservationPaymentDeadlineHours")

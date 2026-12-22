@@ -15,6 +15,7 @@ export interface IUser {
   role: UserRole;
   status: UserStatus;
   companyId?: mongoose.Types.ObjectId;
+  demoBalance: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -65,6 +66,11 @@ const userSchema = new Schema<IUser>(
     companyId: {
       type: Schema.Types.ObjectId,
       ref: "Company",
+    },
+    demoBalance: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
   },
   {
