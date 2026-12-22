@@ -1,0 +1,539 @@
+import mongoose from "mongoose";
+import type { AuthenticatedUser } from "../middleware/auth.middleware.js";
+import { Bus, type BusCategory } from "../models/bus.model.js";
+import { Company } from "../models/company.model.js";
+import { Location } from "../models/location.model.js";
+import { Route } from "../models/route.model.js";
+import {
+  Trip,
+  TRIP_STATUSES,
+  type BookableSeatType,
+  type ITripPoint,
+  type ITripSeat,
+  type TripStatus,
+} from "../models/trip.model.js";
+import { createHttpError } from "../utils/httpError.js";
+
+export interface TripPointInput {
+  location: string;
+  time?: string;
+}
+
+export interface CreateTripInput {
+  company?: string;
+  bus: string;
+  route: string;
+  departureTime: string;
+  arrivalTime: string;
+  journeyDate?: string;
+  baseFare: number;
+  boardingPoints?: TripPointInput[];
+  droppingPoints?: TripPointInput[];
+}
+
+export interface SearchTripsQuery {
+  origin?: string;
+  destination?: string;
+  journeyDate?: string;
+  busCategory?: BusCategory;
+  company?: string;
+  minFare?: number;
+  maxFare?: number;
+  minSeats?: number;
+  sortBy?: "fare_asc" | "fare_desc" | "departure_asc" | "departure_desc" | "duration_asc";
+}
+
+export interface AdminListTripsQuery {
+  company?: string;
+  journeyDate?: string;
+  status?: TripStatus;
+}
+
+function formatDhakaDate(date: Date): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+async function resolveTargetCompanyId(
+  actor: AuthenticatedUser,
+  requestedCompanyId?: string,
+): Promise<string> {
+  if (actor.role === "operator") {
+    const company = await Company.findOne({ owner: actor.id }).lean();
+    if (!company) {
+      throw createHttpError(404, "Operator company profile not found.");
+    }
+    if (company.status !== "approved") {
+      throw createHttpError(
+        403,
+        `Cannot manage trips while company status is "${company.status}".`,
+      );
+    }
+    if (requestedCompanyId && requestedCompanyId !== company._id.toString()) {
+      throw createHttpError(403, "Operators cannot manage trips for another company.");
+    }
+    return company._id.toString();
+  }
+
+  if (!requestedCompanyId || !mongoose.isValidObjectId(requestedCompanyId)) {
+    throw createHttpError(400, "A valid company ID is required.");
+  }
+
+  const company = await Company.findById(requestedCompanyId).lean();
+  if (!company) {
+    throw createHttpError(404, "Company not found.");
+  }
+  return company._id.toString();
+}
+
+async function validateTripPoints(
+  points: TripPointInput[],
+  label: string,
+): Promise<ITripPoint[]> {
+  if (points.length === 0) return [];
+
+  const locationIds = points.map((p) => p.location);
+  for (const id of locationIds) {
+    if (!mongoose.isValidObjectId(id)) {
+      throw createHttpError(400, `Invalid ${label} location ID: "${id}".`);
+    }
+  }
+
+  const uniqueIds = [...new Set(locationIds)];
+  const existing = await Location.find({
+    _id: { $in: uniqueIds },
+    isActive: true,
+  })
+    .select("_id")
+    .lean();
+
+  if (existing.length !== uniqueIds.length) {
+    throw createHttpError(
+      400,
+      `One or more ${label} locations do not exist or are inactive.`,
+    );
+  }
+
+  return points.map((p) => {
+    let parsedTime: Date | undefined;
+    if (p.time !== undefined) {
+      parsedTime = new Date(p.time);
+      if (Number.isNaN(parsedTime.getTime())) {
+        throw createHttpError(400, `Invalid ${label} time: "${p.time}".`);
+      }
+    }
+    return {
+      location: new mongoose.Types.ObjectId(p.location),
+      ...(parsedTime !== undefined ? { time: parsedTime } : {}),
+    };
+  });
+}
+
+async function findTripWithAccessCheck(actor: AuthenticatedUser, tripId: string) {
+  if (!mongoose.isValidObjectId(tripId)) {
+    throw createHttpError(400, "Invalid trip ID.");
+  }
+
+  const trip = await Trip.findById(tripId);
+  if (!trip) {
+    throw createHttpError(404, "Trip not found.");
+  }
+
+  if (actor.role === "operator") {
+    const company = await Company.findOne({ owner: actor.id }).lean();
+    if (!company || trip.company.toString() !== company._id.toString()) {
+      throw createHttpError(
+        403,
+        "Forbidden. You can only manage trips belonging to your own company.",
+      );
+    }
+    if (company.status !== "approved") {
+      throw createHttpError(
+        403,
+        `Cannot manage trips while company status is "${company.status}".`,
+      );
+    }
+  }
+
+  return trip;
+}
+
+export async function createTrip(actor: AuthenticatedUser, input: CreateTripInput) {
+  const companyId = await resolveTargetCompanyId(actor, input.company);
+
+  if (!mongoose.isValidObjectId(input.bus)) {
+    throw createHttpError(400, "Invalid bus ID.");
+  }
+  if (!mongoose.isValidObjectId(input.route)) {
+    throw createHttpError(400, "Invalid route ID.");
+  }
+
+  const departureTime = new Date(input.departureTime);
+  const arrivalTime = new Date(input.arrivalTime);
+  if (Number.isNaN(departureTime.getTime()) || Number.isNaN(arrivalTime.getTime())) {
+    throw createHttpError(400, "Invalid departureTime or arrivalTime.");
+  }
+  if (arrivalTime <= departureTime) {
+    throw createHttpError(400, "arrivalTime must be after departureTime.");
+  }
+
+  const journeyDate = input.journeyDate?.trim() || formatDhakaDate(departureTime);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(journeyDate)) {
+    throw createHttpError(400, "journeyDate must be in YYYY-MM-DD format.");
+  }
+
+  const [bus, route] = await Promise.all([
+    Bus.findById(input.bus).lean(),
+    Route.findById(input.route).lean(),
+  ]);
+
+  if (!bus) throw createHttpError(404, "Bus not found.");
+  if (bus.company.toString() !== companyId) {
+    throw createHttpError(403, "Bus does not belong to your company.");
+  }
+  if (bus.status !== "active") {
+    throw createHttpError(400, `Cannot schedule trip with bus in "${bus.status}" status.`);
+  }
+
+  if (!route) throw createHttpError(404, "Route not found.");
+  if (route.company.toString() !== companyId) {
+    throw createHttpError(403, "Route does not belong to your company.");
+  }
+  if (!route.isActive) {
+    throw createHttpError(400, "Cannot schedule trip on an inactive route.");
+  }
+
+  // Prevent scheduling the same bus on overlapping trips
+  const overlapping = await Trip.findOne({
+    bus: bus._id,
+    status: { $ne: "cancelled" },
+    departureTime: { $lt: arrivalTime },
+    arrivalTime: { $gt: departureTime },
+  }).lean();
+
+  if (overlapping) {
+    throw createHttpError(
+      409,
+      "This bus already has an overlapping scheduled trip in the given time window.",
+    );
+  }
+
+  const boardingPoints =
+    input.boardingPoints && input.boardingPoints.length > 0
+      ? await validateTripPoints(input.boardingPoints, "boarding point")
+      : [{ location: route.origin, time: departureTime }];
+
+  const droppingPoints =
+    input.droppingPoints && input.droppingPoints.length > 0
+      ? await validateTripPoints(input.droppingPoints, "dropping point")
+      : [{ location: route.destination, time: arrivalTime }];
+
+  // Generate independent trip-level seat inventory from the bus's seat layout
+  const seatInventory: ITripSeat[] = [];
+  for (const deck of bus.seatLayout.decks) {
+    for (const cell of deck.cells) {
+      if (!cell.isBookable || !cell.code) continue;
+      seatInventory.push({
+        code: cell.code,
+        deck: deck.deck,
+        type: cell.type as BookableSeatType,
+        row: cell.row,
+        col: cell.col,
+        fare: Math.round(input.baseFare * (cell.fareMultiplier ?? 1)),
+        status: "available",
+      });
+    }
+  }
+
+  if (seatInventory.length === 0) {
+    throw createHttpError(400, "Assigned bus layout has no bookable seats.");
+  }
+
+  return Trip.create({
+    company: companyId,
+    bus: bus._id,
+    route: route._id,
+    busCategory: bus.category,
+    departureTime,
+    arrivalTime,
+    journeyDate,
+    baseFare: input.baseFare,
+    boardingPoints,
+    droppingPoints,
+    seatInventory,
+    totalSeats: seatInventory.length,
+    availableSeats: seatInventory.length,
+    status: "scheduled",
+  });
+}
+
+export async function searchTrips(query: SearchTripsQuery) {
+  const filter: Record<string, unknown> = {
+    status: { $in: ["scheduled", "boarding"] },
+  };
+
+  if (query.journeyDate) {
+    filter.journeyDate = query.journeyDate;
+  }
+
+  if (query.busCategory) {
+    filter.busCategory = query.busCategory;
+  }
+
+  if (query.company) {
+    if (!mongoose.isValidObjectId(query.company)) {
+      throw createHttpError(400, "Invalid company ID filter.");
+    }
+    filter.company = query.company;
+  }
+
+  if (query.minFare !== undefined || query.maxFare !== undefined) {
+    const fareFilter: Record<string, number> = {};
+    if (query.minFare !== undefined) fareFilter.$gte = query.minFare;
+    if (query.maxFare !== undefined) fareFilter.$lte = query.maxFare;
+    filter.baseFare = fareFilter;
+  }
+
+  if (query.minSeats !== undefined) {
+    filter.availableSeats = { $gte: query.minSeats };
+  }
+
+  if (query.origin || query.destination) {
+    const routeFilter: Record<string, unknown> = { isActive: true };
+    if (query.origin) {
+      if (!mongoose.isValidObjectId(query.origin)) {
+        throw createHttpError(400, "Invalid origin location ID.");
+      }
+      routeFilter.origin = query.origin;
+    }
+    if (query.destination) {
+      if (!mongoose.isValidObjectId(query.destination)) {
+        throw createHttpError(400, "Invalid destination location ID.");
+      }
+      routeFilter.destination = query.destination;
+    }
+
+    const matchingRoutes = await Route.find(routeFilter).select("_id").lean();
+    if (matchingRoutes.length === 0) {
+      return [];
+    }
+    filter.route = { $in: matchingRoutes.map((r) => r._id) };
+  }
+
+  let sortOption: Record<string, 1 | -1> = { departureTime: 1 };
+  if (query.sortBy === "fare_asc") sortOption = { baseFare: 1 };
+  else if (query.sortBy === "fare_desc") sortOption = { baseFare: -1 };
+  else if (query.sortBy === "departure_desc") sortOption = { departureTime: -1 };
+
+  const trips = await Trip.find(filter)
+    .populate("company", "name slug logo isVerified")
+    .populate("bus", "name busNumber category amenities images totalSeats")
+    .populate({
+      path: "route",
+      select: "name origin destination stops distanceKm estimatedDurationMinutes",
+      populate: [
+        { path: "origin", select: "name city type" },
+        { path: "destination", select: "name city type" },
+      ],
+    })
+    .populate("boardingPoints.location", "name city type address")
+    .populate("droppingPoints.location", "name city type address")
+    .select("-seatInventory -__v")
+    .sort(sortOption)
+    .lean();
+
+  if (query.sortBy === "duration_asc") {
+    trips.sort(
+      (a, b) =>
+        new Date(a.arrivalTime).getTime() -
+        new Date(a.departureTime).getTime() -
+        (new Date(b.arrivalTime).getTime() - new Date(b.departureTime).getTime()),
+    );
+  }
+
+  return trips;
+}
+
+export async function getTripById(tripId: string) {
+  if (!mongoose.isValidObjectId(tripId)) {
+    throw createHttpError(400, "Invalid trip ID.");
+  }
+
+  const trip = await Trip.findById(tripId)
+    .populate("company", "name slug logo isVerified reservationPaymentDeadlineHours")
+    .populate("bus", "name busNumber category amenities images seatLayout totalSeats")
+    .populate({
+      path: "route",
+      select: "name origin destination stops distanceKm estimatedDurationMinutes",
+      populate: [
+        { path: "origin", select: "name city type" },
+        { path: "destination", select: "name city type" },
+        { path: "stops.location", select: "name city type" },
+      ],
+    })
+    .populate("boardingPoints.location", "name city type address")
+    .populate("droppingPoints.location", "name city type address")
+    .select("-__v")
+    .lean();
+
+  if (!trip) {
+    throw createHttpError(404, "Trip not found.");
+  }
+
+  return trip;
+}
+
+export async function listTripsForRole(
+  actor: AuthenticatedUser,
+  query: AdminListTripsQuery,
+) {
+  const filter: Record<string, unknown> = {};
+
+  if (actor.role === "operator") {
+    const company = await Company.findOne({ owner: actor.id }).lean();
+    if (!company) {
+      throw createHttpError(404, "Operator company profile not found.");
+    }
+    filter.company = company._id;
+  } else if (query.company) {
+    if (!mongoose.isValidObjectId(query.company)) {
+      throw createHttpError(400, "Invalid company ID filter.");
+    }
+    filter.company = query.company;
+  }
+
+  if (query.journeyDate) filter.journeyDate = query.journeyDate;
+  if (query.status) filter.status = query.status;
+
+  return Trip.find(filter)
+    .populate("company", "name slug")
+    .populate("bus", "name busNumber category")
+    .populate({
+      path: "route",
+      select: "name origin destination",
+      populate: [
+        { path: "origin", select: "name city" },
+        { path: "destination", select: "name city" },
+      ],
+    })
+    .select("-seatInventory -__v")
+    .sort({ departureTime: -1 })
+    .lean();
+}
+
+export async function updateTripStatus(
+  actor: AuthenticatedUser,
+  tripId: string,
+  status: TripStatus,
+) {
+  if (!TRIP_STATUSES.includes(status)) {
+    throw createHttpError(400, `Invalid status. Allowed: ${TRIP_STATUSES.join(", ")}.`);
+  }
+
+  const trip = await findTripWithAccessCheck(actor, tripId);
+  trip.status = status;
+  await trip.save();
+  return trip;
+}
+
+export async function lockTripSeats(
+  actor: AuthenticatedUser,
+  tripId: string,
+  seatCodes: string[],
+  reason?: string,
+) {
+  const trip = await findTripWithAccessCheck(actor, tripId);
+
+  if (trip.status === "cancelled" || trip.status === "completed") {
+    throw createHttpError(
+      400,
+      `Cannot lock seats on a trip with status "${trip.status}".`,
+    );
+  }
+
+  const normalizedCodes = [...new Set(seatCodes.map((c) => c.trim()))];
+  const seatMap = new Map(trip.seatInventory.map((s) => [s.code, s]));
+
+  for (const code of normalizedCodes) {
+    const seat = seatMap.get(code);
+    if (!seat) {
+      throw createHttpError(404, `Seat "${code}" does not exist on this trip.`);
+    }
+    if (seat.status !== "available") {
+      throw createHttpError(
+        409,
+        `Seat "${code}" cannot be locked because its current status is "${seat.status}".`,
+      );
+    }
+  }
+
+  const now = new Date();
+  const lockOwnerId = new mongoose.Types.ObjectId(actor.id);
+  for (const code of normalizedCodes) {
+    const seat = seatMap.get(code)!;
+    seat.status = "locked";
+    seat.lockedBy = lockOwnerId;
+    seat.lockedAt = now;
+    if (reason?.trim()) {
+      seat.lockReason = reason.trim();
+    }
+  }
+
+  trip.availableSeats = trip.seatInventory.filter(
+    (s) => s.status === "available",
+  ).length;
+  await trip.save();
+
+  return {
+    tripId: trip._id,
+    availableSeats: trip.availableSeats,
+    lockedSeats: normalizedCodes,
+  };
+}
+
+export async function unlockTripSeats(
+  actor: AuthenticatedUser,
+  tripId: string,
+  seatCodes: string[],
+) {
+  const trip = await findTripWithAccessCheck(actor, tripId);
+
+  const normalizedCodes = [...new Set(seatCodes.map((c) => c.trim()))];
+  const seatMap = new Map(trip.seatInventory.map((s) => [s.code, s]));
+
+  for (const code of normalizedCodes) {
+    const seat = seatMap.get(code);
+    if (!seat) {
+      throw createHttpError(404, `Seat "${code}" does not exist on this trip.`);
+    }
+    if (seat.status !== "locked") {
+      throw createHttpError(
+        409,
+        `Seat "${code}" cannot be unlocked because its current status is "${seat.status}".`,
+      );
+    }
+  }
+
+  for (const code of normalizedCodes) {
+    const seat = seatMap.get(code)!;
+    seat.status = "available";
+    delete seat.lockedBy;
+    delete seat.lockReason;
+    delete seat.lockedAt;
+  }
+
+  trip.availableSeats = trip.seatInventory.filter(
+    (s) => s.status === "available",
+  ).length;
+  await trip.save();
+
+  return {
+    tripId: trip._id,
+    availableSeats: trip.availableSeats,
+    unlockedSeats: normalizedCodes,
+  };
+}

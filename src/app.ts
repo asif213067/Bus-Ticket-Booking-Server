@@ -7,6 +7,7 @@ import companyRouter from "./routes/company.route.js";
 import healthRouter from "./routes/health.route.js";
 import locationRouter from "./routes/location.route.js";
 import routeRouter from "./routes/route.route.js";
+import tripRouter from "./routes/trip.route.js";
 import userRouter from "./routes/user.route.js";
 
 const app = express();
@@ -32,6 +33,7 @@ app.use("/api/companies", companyRouter);
 app.use("/api/locations", locationRouter);
 app.use("/api/routes", routeRouter);
 app.use("/api/buses", busRouter);
+app.use("/api/trips", tripRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
