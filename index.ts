@@ -1,34 +1,21 @@
-import express from "express";
+import { env } from "./src/config/env.js";
+import { connectDB } from "./src/config/db.js";
+import app from "./src/app.js";
 
-const app = express();
+async function startServer(): Promise<void> {
+  await connectDB();
 
-const PORT = process.env.PORT || 5000;
-
-// Middleware
-app.use(express.json());
-
-// Home route
-app.get("/", (_req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "Pathik Server is running successfully!",
+  app.listen(env.PORT, () => {
+    console.log("-----------------------------------");
+    console.log("Pathik Server Started Successfully");
+    console.log(`Port: ${env.PORT}`);
+    console.log(`Environment: ${env.NODE_ENV}`);
+    console.log(`Database: ${env.MONGODB_NAME} (connected)`);
+    console.log("-----------------------------------");
   });
-});
+}
 
-// Health check
-app.get("/health", (_req, res) => {
-  res.status(200).json({
-    success: true,
-    status: "healthy",
-    message: "Pathik API is operational.",
-  });
-});
-
-// Start server
-app.listen(PORT, "0.0.0.0", () => {
-  console.log("-----------------------------------");
-  console.log("Pathik Server Started Successfully");
-  console.log(`Port: ${PORT}`);
-  console.log(`Environment: ${process.env.NODE_ENV || "development"}`);
-  console.log("-----------------------------------");
+startServer().catch((error) => {
+  console.error("[Startup Error] Failed to connect to MongoDB:", error);
+  process.exit(1);
 });
