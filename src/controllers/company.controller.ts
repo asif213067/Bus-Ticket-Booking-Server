@@ -189,6 +189,28 @@ export const updateMyCompanyController: RequestHandler = async (req, res, next) 
   }
 };
 
+/** Public: list approved bus operators with fleet/route summaries. */
+export const listPublicCompaniesController: RequestHandler = async (req, res, next) => {
+  try {
+    const search = typeof req.query.search === "string" ? req.query.search : undefined;
+    const coachType = typeof req.query.coachType === "string" ? req.query.coachType : undefined;
+    const companies = await companyService.listPublicCompanies({ search, coachType });
+    res.status(200).json({ success: true, data: companies });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Public: get a single approved bus operator's full details by ID or slug. */
+export const getPublicCompanyByIdController: RequestHandler = async (req, res, next) => {
+  try {
+    const company = await companyService.getPublicCompanyById(req.params.id as string);
+    res.status(200).json({ success: true, data: company });
+  } catch (error) {
+    next(error);
+  }
+};
+
 /** Admin: list all registered companies with optional status filter. */
 export const listCompaniesController: RequestHandler = async (req, res, next) => {
   try {

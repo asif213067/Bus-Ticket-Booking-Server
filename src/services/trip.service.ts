@@ -305,25 +305,68 @@ export async function searchTrips(query: SearchTripsQuery) {
   }
 
   if (query.origin || query.destination) {
-    const routeFilter: Record<string, unknown> = { isActive: true };
+    const routeConditions: Record<string, unknown>[] = [{ isActive: true }];
+
     if (query.origin) {
       if (!mongoose.isValidObjectId(query.origin)) {
         throw createHttpError(400, "Invalid origin location ID.");
       }
-      routeFilter.origin = query.origin;
+      routeConditions.push({
+        $or: [
+          { origin: query.origin },
+          {
+            stops: {
+              $elemMatch: { location: query.origin, isBoardingAllowed: true },
+            },
+          },
+        ],
+      });
     }
+
     if (query.destination) {
       if (!mongoose.isValidObjectId(query.destination)) {
         throw createHttpError(400, "Invalid destination location ID.");
       }
-      routeFilter.destination = query.destination;
+      routeConditions.push({
+        $or: [
+          { destination: query.destination },
+          {
+            stops: {
+              $elemMatch: {
+                location: query.destination,
+                isDroppingAllowed: true,
+              },
+            },
+          },
+        ],
+      });
     }
 
-    const matchingRoutes = await Route.find(routeFilter).select("_id").lean();
-    if (matchingRoutes.length === 0) {
+    const candidateRoutes = await Route.find({ $and: routeConditions })
+      .select("_id origin destination stops")
+      .lean();
+
+    const matchingRouteIds = candidateRoutes
+      .filter((r) => {
+        if (!query.origin || !query.destination) return true;
+        const originOrder =
+          r.origin.toString() === query.origin
+            ? 0
+            : (r.stops.find((s) => s.location.toString() === query.origin)?.order ??
+              -1);
+        const destOrder =
+          r.destination.toString() === query.destination
+            ? Number.MAX_SAFE_INTEGER
+            : (r.stops.find((s) => s.location.toString() === query.destination)
+                ?.order ?? -1);
+        return originOrder >= 0 && destOrder > originOrder;
+      })
+      .map((r) => r._id);
+
+    if (matchingRouteIds.length === 0) {
       return [];
     }
-    filter.route = { $in: matchingRoutes.map((r) => r._id) };
+    filter.route = { $in: matchingRouteIds };
   }
 
   let sortOption: Record<string, 1 | -1> = { departureTime: 1 };

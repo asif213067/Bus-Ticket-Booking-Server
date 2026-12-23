@@ -15,6 +15,8 @@ export interface ICompany {
   email: string;
   phone: string;
   address?: string;
+  website?: string;
+  counters?: string[];
   description?: string;
   logo?: string;
   licenseNumber?: string;
@@ -69,6 +71,15 @@ const companySchema = new Schema<ICompany>(
       type: String,
       trim: true,
       maxlength: 250,
+    },
+    website: {
+      type: String,
+      trim: true,
+      maxlength: 250,
+    },
+    counters: {
+      type: [String],
+      default: [],
     },
     description: {
       type: String,

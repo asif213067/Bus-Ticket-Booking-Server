@@ -282,8 +282,8 @@ function buildSleeperLayout(berthRows = 5): SeatLayoutInput {
     upperCells.push(
       { code: `U${idx}A`, type: "single_berth", row: rowNum, col: 1 },
       { type: "aisle", row: rowNum, col: 2 },
-      { code: `U${idx}B`, type: "double_berth", row: rowNum, col: 3, fareMultiplier: 1.5 },
-      { type: "empty", row: rowNum, col: 4 },
+      { code: `U${idx}B`, type: "single_berth", row: rowNum, col: 3 },
+      { code: `U${idx}C`, type: "single_berth", row: rowNum, col: 4 },
     );
   }
 

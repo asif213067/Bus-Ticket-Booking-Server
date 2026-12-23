@@ -14,9 +14,24 @@ import userRouter from "./routes/user.route.js";
 
 const app = express();
 
+const allowedOrigins = env.CLIENT_URL.split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: env.CLIENT_URL,
+    origin(requestOrigin, callback) {
+      if (!requestOrigin) {
+        callback(null, true);
+        return;
+      }
+      const normalizedOrigin = requestOrigin.replace(/\/+$/, "");
+      if (allowedOrigins.includes(normalizedOrigin)) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error(`Origin ${requestOrigin} is not allowed by CORS.`));
+    },
     credentials: true,
   }),
 );

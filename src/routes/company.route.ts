@@ -2,7 +2,9 @@ import { Router } from "express";
 import {
   getCompanyByIdController,
   getMyCompanyController,
+  getPublicCompanyByIdController,
   listCompaniesController,
+  listPublicCompaniesController,
   registerCompanyController,
   reviewCompanyStatusController,
   updateMyCompanyController,
@@ -10,6 +12,10 @@ import {
 import { authenticate, authorize } from "../middleware/auth.middleware.js";
 
 const companyRouter = Router();
+
+// Public operator discovery & details
+companyRouter.get("/public", listPublicCompaniesController);
+companyRouter.get("/public/:id", getPublicCompanyByIdController);
 
 companyRouter.use(authenticate);
 
