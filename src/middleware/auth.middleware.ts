@@ -94,7 +94,11 @@ export const authenticate: RequestHandler = async (req, res, next) => {
     };
 
     next();
-  } catch {
+  } catch (error) {
+    console.warn(
+      `[Auth] JWT verification failed (JWKS: ${jwksUrl.toString()}):`,
+      error instanceof Error ? error.message : error,
+    );
     res.status(401).json({
       success: false,
       message: "Invalid or expired authentication token.",
