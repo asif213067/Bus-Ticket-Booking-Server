@@ -8,6 +8,7 @@ import {
   lockTripSeatsController,
   searchTripsController,
   unlockTripSeatsController,
+  updateTripScheduleController,
   updateTripScheduleStatusController,
   updateTripStatusController,
 } from "../controllers/trip.controller.js";
@@ -35,6 +36,12 @@ tripRouter.post(
   authenticate,
   authorize("operator", "admin"),
   createTripScheduleController,
+);
+tripRouter.patch(
+  "/schedules/:id",
+  authenticate,
+  authorize("operator", "admin"),
+  updateTripScheduleController,
 );
 tripRouter.patch(
   "/schedules/:id/status",

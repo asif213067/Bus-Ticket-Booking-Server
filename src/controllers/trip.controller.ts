@@ -445,3 +445,98 @@ export const updateTripScheduleStatusController: RequestHandler = async (
     next(error);
   }
 };
+
+/** Operator/Admin: update an existing recurring bus schedule. */
+export const updateTripScheduleController: RequestHandler = async (
+  req,
+  res,
+  next,
+) => {
+  try {
+    const body = req.body as Record<string, unknown>;
+    const updates: Partial<tripService.CreateTripScheduleInput> & {
+      isActive?: boolean;
+    } = {};
+
+    if (typeof body.bus === "string" && body.bus.trim()) {
+      updates.bus = body.bus.trim();
+    }
+    if (typeof body.route === "string" && body.route.trim()) {
+      updates.route = body.route.trim();
+    }
+    if (body.recurrenceType !== undefined) {
+      if (
+        typeof body.recurrenceType !== "string" ||
+        !RECURRENCE_TYPES.includes(body.recurrenceType as RecurrenceType)
+      ) {
+        res.status(400).json({
+          success: false,
+          message: `recurrenceType must be one of: ${RECURRENCE_TYPES.join(", ")}.`,
+        });
+        return;
+      }
+      updates.recurrenceType = body.recurrenceType as RecurrenceType;
+    }
+    if (Array.isArray(body.daysOfWeek)) {
+      updates.daysOfWeek = body.daysOfWeek.filter(
+        (d): d is number =>
+          typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6,
+      );
+    }
+    if (body.departureTimeStr !== undefined) {
+      if (
+        typeof body.departureTimeStr !== "string" ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(body.departureTimeStr.trim())
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "departureTimeStr must be in 24-hour HH:mm format.",
+        });
+        return;
+      }
+      updates.departureTimeStr = body.departureTimeStr.trim();
+    }
+    if (body.durationMinutes !== undefined) {
+      if (
+        typeof body.durationMinutes !== "number" ||
+        body.durationMinutes < 15 ||
+        body.durationMinutes > 2880
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "durationMinutes must be between 15 and 2880.",
+        });
+        return;
+      }
+      updates.durationMinutes = body.durationMinutes;
+    }
+    if (body.baseFare !== undefined) {
+      if (typeof body.baseFare !== "number" || body.baseFare < 1) {
+        res.status(400).json({
+          success: false,
+          message: "baseFare must be a positive number.",
+        });
+        return;
+      }
+      updates.baseFare = body.baseFare;
+    }
+    if (typeof body.validFrom === "string" && body.validFrom.trim()) {
+      updates.validFrom = body.validFrom.trim();
+    }
+    if (typeof body.validUntil === "string") {
+      updates.validUntil = body.validUntil;
+    }
+    if (typeof body.isActive === "boolean") {
+      updates.isActive = body.isActive;
+    }
+
+    const schedule = await tripService.updateTripSchedule(
+      req.user!,
+      req.params.id as string,
+      updates,
+    );
+    res.status(200).json({ success: true, data: schedule });
+  } catch (error) {
+    next(error);
+  }
+};

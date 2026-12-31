@@ -919,3 +919,103 @@ export async function updateTripScheduleStatus(
   await schedule.save();
   return schedule;
 }
+
+export async function updateTripSchedule(
+  actor: AuthenticatedUser,
+  scheduleId: string,
+  input: Partial<CreateTripScheduleInput> & { isActive?: boolean },
+) {
+  if (!mongoose.isValidObjectId(scheduleId)) {
+    throw createHttpError(400, "Invalid schedule ID.");
+  }
+
+  const schedule = await TripSchedule.findById(scheduleId);
+  if (!schedule) {
+    throw createHttpError(404, "Recurring schedule not found.");
+  }
+
+  const companyId = await resolveTargetCompanyId(actor, schedule.company.toString());
+  if (schedule.company.toString() !== companyId) {
+    throw createHttpError(
+      403,
+      "Forbidden. You can only manage schedules belonging to your own company.",
+    );
+  }
+
+  if (input.bus !== undefined) {
+    if (!mongoose.isValidObjectId(input.bus)) {
+      throw createHttpError(400, "Invalid bus ID.");
+    }
+    const bus = await Bus.findById(input.bus).lean();
+    if (!bus) throw createHttpError(404, "Bus not found.");
+    if (bus.company.toString() !== companyId) {
+      throw createHttpError(403, "Bus does not belong to your company.");
+    }
+    if (bus.status !== "active") {
+      throw createHttpError(400, `Cannot assign bus in "${bus.status}" status.`);
+    }
+    schedule.bus = bus._id;
+    schedule.busCategory = bus.category;
+  }
+
+  if (input.route !== undefined) {
+    if (!mongoose.isValidObjectId(input.route)) {
+      throw createHttpError(400, "Invalid route ID.");
+    }
+    const route = await Route.findById(input.route).lean();
+    if (!route) throw createHttpError(404, "Route not found.");
+    if (route.company.toString() !== companyId) {
+      throw createHttpError(403, "Route does not belong to your company.");
+    }
+    if (!route.isActive) {
+      throw createHttpError(400, "Cannot assign an inactive route.");
+    }
+    schedule.route = route._id;
+    schedule.boardingPoints = [{ location: route.origin }];
+    schedule.droppingPoints = [{ location: route.destination }];
+  }
+
+  if (input.recurrenceType !== undefined) {
+    schedule.recurrenceType = input.recurrenceType;
+    if (input.recurrenceType === "daily") {
+      schedule.daysOfWeek = [0, 1, 2, 3, 4, 5, 6];
+    }
+  }
+
+  if (input.daysOfWeek !== undefined && schedule.recurrenceType === "weekly") {
+    const uniqueDays = [...new Set(input.daysOfWeek)].sort((a, b) => a - b);
+    if (uniqueDays.length === 0) {
+      throw createHttpError(
+        400,
+        "At least one operating day is required for weekly schedules.",
+      );
+    }
+    schedule.daysOfWeek = uniqueDays;
+  }
+
+  if (input.departureTimeStr !== undefined) {
+    schedule.departureTimeStr = input.departureTimeStr.trim();
+  }
+  if (input.durationMinutes !== undefined) {
+    schedule.durationMinutes = input.durationMinutes;
+  }
+  if (input.baseFare !== undefined) {
+    schedule.baseFare = input.baseFare;
+  }
+  if (input.validFrom !== undefined) {
+    schedule.validFrom = input.validFrom.trim();
+  }
+  if (input.validUntil !== undefined) {
+    if (input.validUntil.trim()) {
+      schedule.validUntil = input.validUntil.trim();
+    } else {
+      schedule.set("validUntil", undefined);
+    }
+  }
+  if (input.isActive !== undefined) {
+    schedule.isActive = input.isActive;
+  }
+
+  await schedule.save();
+  return schedule;
+}
