@@ -50,6 +50,7 @@ export interface ITrip {
   company: mongoose.Types.ObjectId;
   bus: mongoose.Types.ObjectId;
   route: mongoose.Types.ObjectId;
+  schedule?: mongoose.Types.ObjectId;
   busCategory: BusCategory;
   departureTime: Date;
   arrivalTime: Date;
@@ -158,6 +159,10 @@ const tripSchema = new Schema<ITrip>(
       ref: "Route",
       required: true,
     },
+    schedule: {
+      type: Schema.Types.ObjectId,
+      ref: "TripSchedule",
+    },
     busCategory: {
       type: String,
       enum: BUS_CATEGORIES,
@@ -219,6 +224,13 @@ tripSchema.index({ journeyDate: 1, status: 1, departureTime: 1 });
 tripSchema.index({ company: 1, departureTime: 1 });
 tripSchema.index({ bus: 1, departureTime: 1 });
 tripSchema.index({ route: 1, journeyDate: 1 });
+tripSchema.index(
+  { schedule: 1, journeyDate: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { schedule: { $exists: true } },
+  },
+);
 
 export const Trip: Model<ITrip> =
   (mongoose.models.Trip as Model<ITrip> | undefined) ||

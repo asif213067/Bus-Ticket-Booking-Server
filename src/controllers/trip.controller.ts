@@ -1,6 +1,10 @@
 import type { RequestHandler } from "express";
 import { BUS_CATEGORIES, type BusCategory } from "../models/bus.model.js";
 import { TRIP_STATUSES, type TripStatus } from "../models/trip.model.js";
+import {
+  RECURRENCE_TYPES,
+  type RecurrenceType,
+} from "../models/tripSchedule.model.js";
 import * as tripService from "../services/trip.service.js";
 
 const SORT_OPTIONS = [
@@ -320,6 +324,123 @@ export const unlockTripSeatsController: RequestHandler = async (req, res, next) 
       seatCodes,
     );
     res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Operator/Admin: create a recurring bus schedule (daily or selected weekdays). */
+export const createTripScheduleController: RequestHandler = async (req, res, next) => {
+  try {
+    const body = req.body as Record<string, unknown>;
+
+    if (typeof body.bus !== "string" || !body.bus.trim()) {
+      res.status(400).json({ success: false, message: "bus ID is required." });
+      return;
+    }
+    if (typeof body.route !== "string" || !body.route.trim()) {
+      res.status(400).json({ success: false, message: "route ID is required." });
+      return;
+    }
+    if (
+      typeof body.recurrenceType !== "string" ||
+      !RECURRENCE_TYPES.includes(body.recurrenceType as RecurrenceType)
+    ) {
+      res.status(400).json({
+        success: false,
+        message: `recurrenceType must be one of: ${RECURRENCE_TYPES.join(", ")}.`,
+      });
+      return;
+    }
+    if (
+      typeof body.departureTimeStr !== "string" ||
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(body.departureTimeStr.trim())
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "departureTimeStr must be in 24-hour HH:mm format.",
+      });
+      return;
+    }
+    if (
+      typeof body.durationMinutes !== "number" ||
+      body.durationMinutes < 15 ||
+      body.durationMinutes > 2880
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "durationMinutes must be between 15 and 2880.",
+      });
+      return;
+    }
+    if (typeof body.baseFare !== "number" || body.baseFare < 1) {
+      res.status(400).json({
+        success: false,
+        message: "baseFare must be a positive number.",
+      });
+      return;
+    }
+
+    const input: tripService.CreateTripScheduleInput = {
+      bus: body.bus.trim(),
+      route: body.route.trim(),
+      recurrenceType: body.recurrenceType as RecurrenceType,
+      departureTimeStr: body.departureTimeStr.trim(),
+      durationMinutes: body.durationMinutes,
+      baseFare: body.baseFare,
+    };
+
+    if (typeof body.company === "string" && body.company.trim()) {
+      input.company = body.company.trim();
+    }
+    if (Array.isArray(body.daysOfWeek)) {
+      input.daysOfWeek = body.daysOfWeek.filter(
+        (d): d is number => typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6,
+      );
+    }
+    if (typeof body.validFrom === "string" && body.validFrom.trim()) {
+      input.validFrom = body.validFrom.trim();
+    }
+    if (typeof body.validUntil === "string" && body.validUntil.trim()) {
+      input.validUntil = body.validUntil.trim();
+    }
+
+    const schedule = await tripService.createTripSchedule(req.user!, input);
+    res.status(201).json({ success: true, data: schedule });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Operator/Admin: list recurring schedules. */
+export const listTripSchedulesController: RequestHandler = async (req, res, next) => {
+  try {
+    const schedules = await tripService.listTripSchedulesForRole(req.user!);
+    res.status(200).json({ success: true, data: schedules });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Operator/Admin: toggle recurring schedule active state. */
+export const updateTripScheduleStatusController: RequestHandler = async (
+  req,
+  res,
+  next,
+) => {
+  try {
+    const { isActive } = req.body as { isActive?: unknown };
+    if (typeof isActive !== "boolean") {
+      res.status(400).json({ success: false, message: "isActive boolean is required." });
+      return;
+    }
+
+    const schedule = await tripService.updateTripScheduleStatus(
+      req.user!,
+      req.params.id as string,
+      isActive,
+    );
+    res.status(200).json({ success: true, data: schedule });
   } catch (error) {
     next(error);
   }

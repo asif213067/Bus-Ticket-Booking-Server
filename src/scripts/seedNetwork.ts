@@ -5,6 +5,7 @@ import { Company } from "../models/company.model.js";
 import { Location } from "../models/location.model.js";
 import { Route } from "../models/route.model.js";
 import { Trip, type ITripSeat } from "../models/trip.model.js";
+import { TripSchedule } from "../models/tripSchedule.model.js";
 import { User } from "../models/user.model.js";
 import {
   getDefaultSeatLayoutTemplates,
@@ -108,6 +109,8 @@ interface OperatorSeed {
     demoFare: number;
     demoDepartureHour: number;
     category: BusCategory;
+    recurrenceType?: "daily" | "weekly";
+    daysOfWeek?: number[];
   }>;
 }
 
@@ -143,6 +146,8 @@ const OPERATORS: OperatorSeed[] = [
         demoFare: 1800,
         demoDepartureHour: 22,
         category: "ac_sleeper",
+        recurrenceType: "weekly",
+        daysOfWeek: [4, 5, 6],
       },
       {
         name: "Dhaka - Sylhet Business",
@@ -551,6 +556,19 @@ const OPERATORS: OperatorSeed[] = [
         demoDepartureHour: 17,
         category: "ac",
       },
+      {
+        name: "Pabna - Chattogram Evening Express",
+        origin: "Pabna",
+        destination: "Chattogram",
+        stops: ["Dhaka", "Cumilla"],
+        distanceKm: 455,
+        durationMinutes: 570,
+        demoFare: 1450,
+        demoDepartureHour: 18,
+        category: "ac",
+        recurrenceType: "weekly",
+        daysOfWeek: [6, 1, 3],
+      },
     ],
   },
   {
@@ -813,6 +831,8 @@ async function main() {
   let companiesCreated = 0;
   let busesCreated = 0;
   let routesCreated = 0;
+  let schedulesCreated = 0;
+  const todayDhakaStr = formatDhakaDate(new Date());
   let demoTripsCreated = 0;
 
   const scheduleDates = [0, 1, 2].map((offset) => {
@@ -964,8 +984,46 @@ async function main() {
       const busDoc = await Bus.findById(busId).lean();
       if (!busDoc) continue;
 
+      const depHourStr = String(routeSeed.demoDepartureHour).padStart(2, "0");
+      const departureTimeStr = `${depHourStr}:00`;
+      const recurrenceType = routeSeed.recurrenceType ?? "daily";
+      const daysOfWeek =
+        recurrenceType === "weekly" && routeSeed.daysOfWeek?.length
+          ? routeSeed.daysOfWeek
+          : [0, 1, 2, 3, 4, 5, 6];
+
+      let scheduleDoc = await TripSchedule.findOne({
+        company: company._id,
+        bus: busDoc._id,
+        route: route._id,
+        departureTimeStr,
+      });
+
+      if (!scheduleDoc) {
+        scheduleDoc = await TripSchedule.create({
+          company: company._id,
+          bus: busDoc._id,
+          route: route._id,
+          busCategory: busDoc.category,
+          recurrenceType,
+          daysOfWeek,
+          departureTimeStr,
+          durationMinutes: routeSeed.durationMinutes,
+          baseFare: routeSeed.demoFare,
+          boardingPoints: [{ location: originId }],
+          droppingPoints: [{ location: destId }],
+          validFrom: todayDhakaStr,
+          validUntil: "2027-12-31",
+          isActive: true,
+          isDemo: true,
+        });
+        schedulesCreated += 1;
+      }
+
       for (const journeyDate of scheduleDates) {
-        const depHourStr = String(routeSeed.demoDepartureHour).padStart(2, "0");
+        const dayOfWeek = new Date(`${journeyDate}T12:00:00+06:00`).getUTCDay();
+        if (!daysOfWeek.includes(dayOfWeek)) continue;
+
         const departureTime = new Date(`${journeyDate}T${depHourStr}:00:00+06:00`);
         const arrivalTime = new Date(
           departureTime.getTime() + routeSeed.durationMinutes * 60 * 1000,
@@ -998,6 +1056,7 @@ async function main() {
             company: company._id,
             bus: busDoc._id,
             route: route._id,
+            schedule: scheduleDoc._id,
             busCategory: busDoc.category,
             departureTime,
             arrivalTime,
@@ -1022,6 +1081,7 @@ async function main() {
   console.log(`Operators verified: ${OPERATORS.length} (newly created: ${companiesCreated})`);
   console.log(`Buses newly created: ${busesCreated}`);
   console.log(`Routes newly created: ${routesCreated}`);
+  console.log(`Recurring Schedules newly created: ${schedulesCreated}`);
   console.log(`Demo Trips newly created: ${demoTripsCreated}`);
   console.log("-----------------------------------");
 

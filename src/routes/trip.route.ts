@@ -1,11 +1,14 @@
 import { Router } from "express";
 import {
   createTripController,
+  createTripScheduleController,
   getTripByIdController,
   listManagedTripsController,
+  listTripSchedulesController,
   lockTripSeatsController,
   searchTripsController,
   unlockTripSeatsController,
+  updateTripScheduleStatusController,
   updateTripStatusController,
 } from "../controllers/trip.controller.js";
 import { authenticate, authorize } from "../middleware/auth.middleware.js";
@@ -18,6 +21,26 @@ tripRouter.get(
   authenticate,
   authorize("operator", "admin"),
   listManagedTripsController,
+);
+
+// Recurring schedules (must be declared before /:id)
+tripRouter.get(
+  "/schedules",
+  authenticate,
+  authorize("operator", "admin"),
+  listTripSchedulesController,
+);
+tripRouter.post(
+  "/schedules",
+  authenticate,
+  authorize("operator", "admin"),
+  createTripScheduleController,
+);
+tripRouter.patch(
+  "/schedules/:id/status",
+  authenticate,
+  authorize("operator", "admin"),
+  updateTripScheduleStatusController,
 );
 
 // Public search & trip details

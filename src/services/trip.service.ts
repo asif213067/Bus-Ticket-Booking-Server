@@ -12,6 +12,10 @@ import {
   type ITripSeat,
   type TripStatus,
 } from "../models/trip.model.js";
+import {
+  TripSchedule,
+  type RecurrenceType,
+} from "../models/tripSchedule.model.js";
 import { createHttpError } from "../utils/httpError.js";
 import { releaseExpiredReservations } from "./booking.service.js";
 
@@ -57,6 +61,31 @@ function formatDhakaDate(date: Date): string {
     month: "2-digit",
     day: "2-digit",
   }).format(date);
+}
+
+function addDaysToDateStr(dateStr: string, days: number): string {
+  const dt = new Date(`${dateStr}T12:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function getDhakaDayOfWeek(dateStr: string): number {
+  return new Date(`${dateStr}T12:00:00+06:00`).getUTCDay();
+}
+
+export interface CreateTripScheduleInput {
+  company?: string;
+  bus: string;
+  route: string;
+  recurrenceType: RecurrenceType;
+  daysOfWeek?: number[];
+  departureTimeStr: string;
+  durationMinutes: number;
+  baseFare: number;
+  validFrom?: string;
+  validUntil?: string;
+  boardingPoints?: TripPointInput[];
+  droppingPoints?: TripPointInput[];
 }
 
 async function resolveTargetCompanyId(
@@ -186,6 +215,9 @@ export async function createTrip(actor: AuthenticatedUser, input: CreateTripInpu
   if (!/^\d{4}-\d{2}-\d{2}$/.test(journeyDate)) {
     throw createHttpError(400, "journeyDate must be in YYYY-MM-DD format.");
   }
+  if (departureTime <= new Date()) {
+    throw createHttpError(400, "Cannot schedule a trip in the past.");
+  }
 
   const [bus, route] = await Promise.all([
     Bus.findById(input.bus).lean(),
@@ -272,10 +304,155 @@ export async function createTrip(actor: AuthenticatedUser, input: CreateTripInpu
   });
 }
 
+async function materializeTripsForDate(
+  journeyDate: string,
+  context: {
+    routeIds?: mongoose.Types.ObjectId[] | undefined;
+    busCategory?: BusCategory | undefined;
+    company?: string | undefined;
+  },
+) {
+  const now = new Date();
+  const todayDhaka = formatDhakaDate(now);
+  if (journeyDate < todayDhaka) return;
+
+  const dayOfWeek = getDhakaDayOfWeek(journeyDate);
+  const scheduleFilter: Record<string, unknown> = {
+    isActive: true,
+    daysOfWeek: dayOfWeek,
+    validFrom: { $lte: journeyDate },
+    $or: [
+      { validUntil: { $exists: false } },
+      { validUntil: null },
+      { validUntil: { $gte: journeyDate } },
+    ],
+  };
+
+  if (context.routeIds) {
+    scheduleFilter.route = { $in: context.routeIds };
+  }
+  if (context.busCategory) {
+    scheduleFilter.busCategory = context.busCategory;
+  }
+  if (context.company) {
+    scheduleFilter.company = context.company;
+  }
+
+  const schedules = await TripSchedule.find(scheduleFilter).lean();
+  if (schedules.length === 0) return;
+
+  const existingTrips = await Trip.find({
+    schedule: { $in: schedules.map((s) => s._id) },
+    journeyDate,
+  })
+    .select("schedule")
+    .lean();
+
+  const existingSet = new Set(
+    existingTrips.map((t) => t.schedule?.toString()).filter(Boolean),
+  );
+
+  const missingSchedules = schedules.filter(
+    (s) => !existingSet.has(s._id.toString()),
+  );
+  if (missingSchedules.length === 0) return;
+
+  const busIds = [...new Set(missingSchedules.map((s) => s.bus.toString()))];
+  const routeIds = [...new Set(missingSchedules.map((s) => s.route.toString()))];
+
+  const [buses, routes] = await Promise.all([
+    Bus.find({ _id: { $in: busIds }, status: "active" }).lean(),
+    Route.find({ _id: { $in: routeIds }, isActive: true }).lean(),
+  ]);
+
+  const busMap = new Map(buses.map((b) => [b._id.toString(), b]));
+  const routeMap = new Map(routes.map((r) => [r._id.toString(), r]));
+
+  for (const sched of missingSchedules) {
+    const departureTime = new Date(
+      `${journeyDate}T${sched.departureTimeStr}:00+06:00`,
+    );
+    if (Number.isNaN(departureTime.getTime()) || departureTime <= now) {
+      continue;
+    }
+    const arrivalTime = new Date(
+      departureTime.getTime() + sched.durationMinutes * 60_000,
+    );
+
+    const bus = busMap.get(sched.bus.toString());
+    const route = routeMap.get(sched.route.toString());
+    if (!bus || !route) continue;
+
+    const seatInventory: ITripSeat[] = [];
+    for (const deck of bus.seatLayout.decks) {
+      for (const cell of deck.cells) {
+        if (!cell.isBookable || !cell.code) continue;
+        seatInventory.push({
+          code: cell.code,
+          deck: deck.deck,
+          type: cell.type as BookableSeatType,
+          row: cell.row,
+          col: cell.col,
+          fare: Math.round(sched.baseFare * (cell.fareMultiplier ?? 1)),
+          status: "available",
+        });
+      }
+    }
+    if (seatInventory.length === 0) continue;
+
+    const boardingPoints: ITripPoint[] =
+      sched.boardingPoints.length > 0
+        ? sched.boardingPoints.map((p) => ({
+            location: p.location,
+            time: departureTime,
+          }))
+        : [{ location: route.origin, time: departureTime }];
+
+    const droppingPoints: ITripPoint[] =
+      sched.droppingPoints.length > 0
+        ? sched.droppingPoints.map((p) => ({
+            location: p.location,
+            time: arrivalTime,
+          }))
+        : [{ location: route.destination, time: arrivalTime }];
+
+    try {
+      await Trip.create({
+        company: sched.company,
+        bus: bus._id,
+        route: route._id,
+        schedule: sched._id,
+        busCategory: bus.category,
+        departureTime,
+        arrivalTime,
+        journeyDate,
+        baseFare: sched.baseFare,
+        boardingPoints,
+        droppingPoints,
+        seatInventory,
+        totalSeats: seatInventory.length,
+        availableSeats: seatInventory.length,
+        status: "scheduled",
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: number })?.code;
+      if (code !== 11000) throw err;
+    }
+  }
+}
+
 export async function searchTrips(query: SearchTripsQuery) {
   await releaseExpiredReservations();
+  const now = new Date();
+  const todayDhaka = formatDhakaDate(now);
+
+  if (query.journeyDate && query.journeyDate < todayDhaka) {
+    return [];
+  }
+
   const filter: Record<string, unknown> = {
     status: { $in: ["scheduled", "boarding"] },
+    departureTime: { $gt: now },
   };
 
   if (query.journeyDate) {
@@ -367,6 +544,34 @@ export async function searchTrips(query: SearchTripsQuery) {
       return [];
     }
     filter.route = { $in: matchingRouteIds };
+  }
+
+  const routeIdsContext = Array.isArray(
+    (filter.route as { $in?: mongoose.Types.ObjectId[] } | undefined)?.$in,
+  )
+    ? (filter.route as { $in: mongoose.Types.ObjectId[] }).$in
+    : undefined;
+
+  if (query.journeyDate) {
+    await materializeTripsForDate(query.journeyDate, {
+      routeIds: routeIdsContext,
+      busCategory: query.busCategory,
+      company: query.company,
+    });
+  } else {
+    const tomorrowDhaka = addDaysToDateStr(todayDhaka, 1);
+    await Promise.all([
+      materializeTripsForDate(todayDhaka, {
+        routeIds: routeIdsContext,
+        busCategory: query.busCategory,
+        company: query.company,
+      }),
+      materializeTripsForDate(tomorrowDhaka, {
+        routeIds: routeIdsContext,
+        busCategory: query.busCategory,
+        company: query.company,
+      }),
+    ]);
   }
 
   let sortOption: Record<string, 1 | -1> = { departureTime: 1 };
@@ -583,4 +788,134 @@ export async function unlockTripSeats(
     availableSeats: trip.availableSeats,
     unlockedSeats: normalizedCodes,
   };
+}
+
+export async function createTripSchedule(
+  actor: AuthenticatedUser,
+  input: CreateTripScheduleInput,
+) {
+  const companyId = await resolveTargetCompanyId(actor, input.company);
+
+  if (!mongoose.isValidObjectId(input.bus)) {
+    throw createHttpError(400, "Invalid bus ID.");
+  }
+  if (!mongoose.isValidObjectId(input.route)) {
+    throw createHttpError(400, "Invalid route ID.");
+  }
+
+  const [bus, route] = await Promise.all([
+    Bus.findById(input.bus).lean(),
+    Route.findById(input.route).lean(),
+  ]);
+
+  if (!bus) throw createHttpError(404, "Bus not found.");
+  if (bus.company.toString() !== companyId) {
+    throw createHttpError(403, "Bus does not belong to your company.");
+  }
+  if (bus.status !== "active") {
+    throw createHttpError(400, `Cannot schedule bus in "${bus.status}" status.`);
+  }
+
+  if (!route) throw createHttpError(404, "Route not found.");
+  if (route.company.toString() !== companyId) {
+    throw createHttpError(403, "Route does not belong to your company.");
+  }
+  if (!route.isActive) {
+    throw createHttpError(400, "Cannot schedule on an inactive route.");
+  }
+
+  const daysOfWeek =
+    input.recurrenceType === "daily"
+      ? [0, 1, 2, 3, 4, 5, 6]
+      : [...new Set(input.daysOfWeek || [])].sort((a, b) => a - b);
+
+  if (daysOfWeek.length === 0) {
+    throw createHttpError(
+      400,
+      "At least one operating day of week is required for weekly schedules.",
+    );
+  }
+
+  const validFrom = input.validFrom?.trim() || formatDhakaDate(new Date());
+
+  const boardingPoints =
+    input.boardingPoints && input.boardingPoints.length > 0
+      ? await validateTripPoints(input.boardingPoints, "boarding point")
+      : [{ location: route.origin }];
+
+  const droppingPoints =
+    input.droppingPoints && input.droppingPoints.length > 0
+      ? await validateTripPoints(input.droppingPoints, "dropping point")
+      : [{ location: route.destination }];
+
+  return TripSchedule.create({
+    company: companyId,
+    bus: bus._id,
+    route: route._id,
+    busCategory: bus.category,
+    recurrenceType: input.recurrenceType,
+    daysOfWeek,
+    departureTimeStr: input.departureTimeStr.trim(),
+    durationMinutes: input.durationMinutes,
+    baseFare: input.baseFare,
+    boardingPoints,
+    droppingPoints,
+    validFrom,
+    ...(input.validUntil ? { validUntil: input.validUntil.trim() } : {}),
+    isActive: true,
+  });
+}
+
+export async function listTripSchedulesForRole(actor: AuthenticatedUser) {
+  const filter: Record<string, unknown> = {};
+  if (actor.role === "operator") {
+    const company = await Company.findOne({ owner: actor.id }).lean();
+    if (!company) {
+      throw createHttpError(404, "Operator company profile not found.");
+    }
+    filter.company = company._id;
+  }
+
+  return TripSchedule.find(filter)
+    .populate("company", "name slug")
+    .populate("bus", "name busNumber category")
+    .populate({
+      path: "route",
+      select: "name origin destination",
+      populate: [
+        { path: "origin", select: "name city" },
+        { path: "destination", select: "name city" },
+      ],
+    })
+    .sort({ createdAt: -1 })
+    .lean();
+}
+
+export async function updateTripScheduleStatus(
+  actor: AuthenticatedUser,
+  scheduleId: string,
+  isActive: boolean,
+) {
+  if (!mongoose.isValidObjectId(scheduleId)) {
+    throw createHttpError(400, "Invalid schedule ID.");
+  }
+
+  const schedule = await TripSchedule.findById(scheduleId);
+  if (!schedule) {
+    throw createHttpError(404, "Recurring schedule not found.");
+  }
+
+  if (actor.role === "operator") {
+    const company = await Company.findOne({ owner: actor.id }).lean();
+    if (!company || schedule.company.toString() !== company._id.toString()) {
+      throw createHttpError(
+        403,
+        "Forbidden. You can only manage schedules belonging to your own company.",
+      );
+    }
+  }
+
+  schedule.isActive = isActive;
+  await schedule.save();
+  return schedule;
 }
