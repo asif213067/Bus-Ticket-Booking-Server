@@ -12,6 +12,7 @@ export const PAYMENT_METHODS = [
   "rocket",
   "card",
   "cash",
+  "sslcommerz",
 ] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
@@ -27,6 +28,11 @@ export interface IPayment {
   currency: "BDT";
   status: PaymentStatus;
   isSimulated: boolean;
+  gatewayProvider?: "sslcommerz";
+  gatewaySessionKey?: string;
+  gatewayValId?: string;
+  gatewayBankTranId?: string;
+  gatewayCardType?: string;
   failureReason?: string;
   paidAt?: Date;
   createdAt: Date;
@@ -95,6 +101,26 @@ const paymentSchema = new Schema<IPayment>(
       type: Boolean,
       default: true,
       required: true,
+    },
+    gatewayProvider: {
+      type: String,
+      enum: ["sslcommerz"],
+    },
+    gatewaySessionKey: {
+      type: String,
+      trim: true,
+    },
+    gatewayValId: {
+      type: String,
+      trim: true,
+    },
+    gatewayBankTranId: {
+      type: String,
+      trim: true,
+    },
+    gatewayCardType: {
+      type: String,
+      trim: true,
     },
     failureReason: {
       type: String,

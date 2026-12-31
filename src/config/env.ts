@@ -49,4 +49,7 @@ export const env = {
   MONGODB_CLIENT: process.env.MONGODB_CLIENT!.trim(),
   MONGODB_NAME: process.env.MONGODB_NAME!.trim(),
   OPERATOR_REGISTRATION_MODE: operatorRegistrationMode as "demo" | "production",
+  SSLCOMMERZ_STORE_ID: process.env.SSLCOMMERZ_STORE_ID?.trim() || "",
+  SSLCOMMERZ_STORE_PASSWORD: process.env.SSLCOMMERZ_STORE_PASSWORD?.trim() || "",
+  SSLCOMMERZ_IS_LIVE: process.env.SSLCOMMERZ_IS_LIVE?.trim().toLowerCase() === "true",
 } as const;
